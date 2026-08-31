@@ -14,15 +14,15 @@ It displays message activity for predefined MQTT topics and includes a built-in 
 - Color‑coded status indicators:  
   - Green: recent message (< 5s)  
   - Yellow: moderate delay  
-  - Blinking red: no message for > 60s  
-  - Red: no message received yet  
+  - Red: no message for > 60s or no message received yet  
 - Built‑in MQTT ping test (sent every 2 seconds)  
-- Ping success rate and failure count  
+- Ping sent / received / failure counters  
+- Per-topic logging to `mqtt_monitor.log` (ON/OFF button, one topic at a time)  
 - Clean Tkinter UI with periodic refresh  
 
 ---
 
-## Requirements
+## Running from Python
 
 ### 1. Install Python
 
@@ -70,33 +70,89 @@ pip install paho-mqtt
 If multiple Python versions exist:
 python3 -m pip install paho-mqtt
 
+## Deploying to a PC without Python
+
+The easiest solution for end users is to distribute a Windows executable. The
+target PC does not need Python, Tkinter, or `paho-mqtt` installed.
+
+Build the executable on a Windows PC that has Python installed:
+
+```text
+python -m pip install paho-mqtt pyinstaller
+```
+
+Then run the build script from the project folder (or double-click
+`build.bat`):
+
+```text
+.\build.ps1
+```
+
+It runs PyInstaller with `MQTT-Monitor.spec` and copies the result next to the
+sources:
+
+```text
+dist\MQTT-Monitor.exe   (PyInstaller output)
+MQTT-Monitor.exe        (copy in the project root)
+```
+
+Give the user `MQTT-Monitor.exe` (optionally in a ZIP file). They can double-
+click it to start the tool. No Python installation or command prompt is
+required.
+
+Also give the user `mqtt_monitor.json` in the same folder as the executable.
+The user can edit this file with Notepad and restart the application to apply
+changes. Editing the JSON file does not require rebuilding the executable.
+
+### Important deployment notes
+
+- Build the executable on Windows for Windows users.
+- The user's PC must be able to reach the MQTT broker configured in `BROKER`
+  and `PORT`.
+- Windows Firewall or the network may block access to MQTT port `1883`.
+- If the broker address or topics change, edit `mqtt_monitor.json` and restart
+  the application.
+- The application writes `mqtt_monitor.log` in its current working directory.
+
+For a more polished installation experience, a tool such as Inno Setup can
+create an installer from `dist\MQTT-Monitor.exe`, but it is not required.
+
 ---
 
 ## Configuration
 
-Edit the broker address and topics at the top of the script:
+Edit `mqtt_monitor.json` with Notepad. The file contains the broker address,
+port, and the topics displayed by the tool:
 
-<pre>
-BROKER = "192.168.0.254"
-PORT = 1883
+```json
+{
+  "broker": "192.168.0.254",
+  "port": 1883,
+  "topics": [
+    {
+      "topic": "devices/ModuleX/request",
+      "address": "192.168.0.10"
+    },
+    {
+      "topic": "monitor/ping",
+      "address": "LOCAL"
+    }
+  ]
+}
+```
 
-TOPICS = [
-    ("devices/ModuleX/request", "192.168.0.254"),
-    ("devices/ModuleX/result",  "192.168.0.254"),
-    ("devices/ModuleX/Report/12",  "192.168.0.254"),
-    ("devices/ModuleX/Report/221", "192.168.0.254"),
-    ("devices/ModuleX/Info", "192.168.0.254"),
-    ("monitor/ping", "LOCAL"),
-]
-</pre>
+To add a topic, copy one complete topic object, change its `topic` and
+`address`, save the file, and restart the tool. Keep the JSON commas and
+brackets valid. If the file is missing or invalid, the application uses the
+default configuration built into the script.
 
 ---
 
 ## How to Run
 
-From the folder containing the script (for example mqtt_monitor.py):
+From the folder containing the script:
 
-python mqtt_monitor.py
+python MQTT-Monitor.py
 
 If using a virtual environment, make sure it is activated first.
 

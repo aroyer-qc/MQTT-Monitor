@@ -1,28 +1,63 @@
 import base64
+import json
+import os
+import sys
 import tempfile
 import tkinter as tk
 import time
+from datetime import datetime
 import paho.mqtt.client as mqtt
 from paho.mqtt.client import CallbackAPIVersion
 
-BROKER = "192.168.0.254"
-PORT = 1883
+LOG_FILE = "mqtt_monitor.log"
+LOG_MAX_SIZE = 500 * 1024
 
-TOPICS = [
+DEFAULT_BROKER = "192.168.0.254"
+DEFAULT_PORT = 1883
+DEFAULT_TOPICS = [
     ("devices/ModuleX/request", "192.168.0.254"),
     ("devices/ModuleX/result",  "192.168.0.254"),
     ("devices/ModuleX/Report/12",  "192.168.0.254"),
     ("devices/ModuleX/Report/221", "192.168.0.254"),
-    ("devices/ModuleX/Info", "192.168.0.254"),
+    ("devices/3A0022000151363530373735/infra/log", "192.168.0.254"),
 
     # Special topic to test the broker
     ("monitor/ping", "LOCAL"),
 ]
 
+APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+CONFIG_FILE = os.path.join(APP_DIR, "mqtt_monitor.json")
+
+
+def load_config():
+    if not os.path.exists(CONFIG_FILE):
+        return DEFAULT_BROKER, DEFAULT_PORT, DEFAULT_TOPICS
+
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+
+        broker = config.get("broker", DEFAULT_BROKER)
+        port = int(config.get("port", DEFAULT_PORT))
+        topics = [
+            (entry["topic"], entry.get("address", ""))
+            for entry in config.get("topics", [])
+        ]
+        if not topics:
+            raise ValueError("the topics list is empty")
+        return broker, port, topics
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
+        print(f"Unable to load {CONFIG_FILE}: {error}. Using default configuration.")
+        return DEFAULT_BROKER, DEFAULT_PORT, DEFAULT_TOPICS
+
+
+BROKER, PORT, TOPICS = load_config()
+
 # Counters
 counters = {t[0]: 0 for t in TOPICS}
 last_timestamp = {t[0]: None for t in TOPICS}
 last_full_delta = {t[0]: "no msg" for t in TOPICS}
+last_message = {t[0]: "no msg" for t in TOPICS}
 
 # PING counters
 ping_sent = 0
@@ -42,6 +77,8 @@ root.iconbitmap(tmp_ico.name)
 
 root.title("MQTT Monitor")
 root.configure(bg="black")
+root.geometry("1700x500")
+root.minsize(1700, 500)
 
 FONT = ("Courier New", 12)
 
@@ -67,43 +104,85 @@ ping_text.tag_config("white", foreground="white")
 # --- Main Table ---
 frame = tk.Frame(root, bg="black")
 frame.pack(fill="both", expand=True, padx=20, pady=20)
+frame.grid_columnconfigure(7, weight=1)
 
 labels_count = {}
 labels_age = {}
 labels_full = {}
-blink_state = {}
+labels_timestamp = {}
+labels_message = {}
+log_enabled = {}
+log_button_text = {}
+log_buttons = {}
+log_full = {}
+active_log_topic = None
 
 # --- header ---
+hdr_log       = tk.Label(frame, text="Log",          fg="yellow", bg="black", font=FONT)
+hdr_timestamp = tk.Label(frame, text="Timestamp",   fg="yellow", bg="black", font=FONT)
 hdr_topic   = tk.Label(frame, text="Topic",        fg="yellow", bg="black", font=FONT)
 hdr_addr    = tk.Label(frame, text="Address",      fg="yellow", bg="black", font=FONT)
 hdr_cnt     = tk.Label(frame, text="Count",        fg="yellow", bg="black", font=FONT)
 hdr_age     = tk.Label(frame, text="Last Msg",     fg="yellow", bg="black", font=FONT)
 hdr_full    = tk.Label(frame, text="Last Refresh", fg="yellow", bg="black", font=FONT)
+hdr_message = tk.Label(frame, text="Last Message", fg="yellow", bg="black", font=FONT)
 
-hdr_topic.grid(  row=0, column=0, sticky="w", padx=(0, 40))
-hdr_addr.grid(   row=0, column=1, sticky="w", padx=(0, 40))
-hdr_cnt.grid(    row=0, column=2, sticky="w", padx=(0, 40))
-hdr_age.grid(    row=0, column=3, sticky="w", padx=(0, 40))
-hdr_full.grid(   row=0, column=4, sticky="w")
+hdr_log.grid(      row=0, column=0, sticky="w", padx=(0, 38))
+hdr_timestamp.grid(row=0, column=1, sticky="w", padx=(0, 38))
+hdr_topic.grid(    row=0, column=2, sticky="w", padx=(0, 38))
+hdr_addr.grid(     row=0, column=3, sticky="w", padx=(0, 38))
+hdr_cnt.grid(      row=0, column=4, sticky="w", padx=(0, 38))
+hdr_age.grid(      row=0, column=5, sticky="w", padx=(0, 38))
+hdr_full.grid(     row=0, column=6, sticky="w", padx=(0, 38))
+hdr_message.grid(  row=0, column=7, sticky="w")
 
 # --- Static lines ---
 for idx, (topic, addr) in enumerate(TOPICS, start=1):
+    log_enabled[topic] = tk.BooleanVar(value=False)
+    log_button_text[topic] = tk.StringVar(value="OFF")
+    log_full[topic] = False
+    chk_log = tk.Checkbutton(
+        frame,
+        variable=log_enabled[topic],
+        textvariable=log_button_text[topic],
+        indicatoron=False,
+        width=3,
+        command=lambda selected_topic=topic: select_log_topic(selected_topic),
+        bg="black",
+        activebackground="black",
+        fg="white",
+        activeforeground="white",
+        selectcolor="#00AA44",
+        relief="raised",
+        overrelief="groove",
+        bd=1,
+        highlightthickness=1,
+        highlightbackground="#666666",
+        highlightcolor="yellow"
+    )
+    lbl_timestamp = tk.Label(frame, text="no msg", width=19, anchor="w", fg="red", bg="black", font=FONT)
     lbl_topic = tk.Label(frame, text=topic, fg="white", bg="black", font=FONT)
     lbl_addr  = tk.Label(frame, text=addr,  fg="white", bg="black", font=FONT)
-    lbl_cnt   = tk.Label(frame, text="0", fg="red", bg="black", font=FONT)
-    lbl_age   = tk.Label(frame, text="no msg", fg="red", bg="black", font=FONT)
-    lbl_full  = tk.Label(frame, text="no msg", fg="red", bg="black", font=FONT)
+    lbl_cnt   = tk.Label(frame, text="0", width=5, anchor="w", fg="red", bg="black", font=FONT)
+    lbl_age   = tk.Label(frame, text="no msg", width=8, anchor="w", fg="red", bg="black", font=FONT)
+    lbl_full  = tk.Label(frame, text="no msg", width=8, anchor="w", fg="red", bg="black", font=FONT)
+    lbl_message = tk.Label(frame, text="no msg", width=40, anchor="w", fg="red", bg="black", font=FONT)
 
-    lbl_topic.grid(row=idx, column=0, sticky="w", padx=(0, 40), pady=5)
-    lbl_addr.grid( row=idx, column=1, sticky="w", padx=(0, 40), pady=5)
-    lbl_cnt.grid(  row=idx, column=2, sticky="w", padx=(0, 40), pady=5)
-    lbl_age.grid(  row=idx, column=3, sticky="w", padx=(0, 40), pady=5)
-    lbl_full.grid( row=idx, column=4, sticky="w", pady=5)
+    chk_log.grid(      row=idx, column=0, sticky="w", padx=(0, 38), pady=5)
+    lbl_timestamp.grid(row=idx, column=1, sticky="w", padx=(0, 38), pady=5)
+    lbl_topic.grid(    row=idx, column=2, sticky="w", padx=(0, 38), pady=5)
+    lbl_addr.grid(     row=idx, column=3, sticky="w", padx=(0, 38), pady=5)
+    lbl_cnt.grid(      row=idx, column=4, sticky="w", padx=(0, 38), pady=5)
+    lbl_age.grid(      row=idx, column=5, sticky="w", padx=(0, 38), pady=5)
+    lbl_full.grid(     row=idx, column=6, sticky="w", padx=(0, 38), pady=5)
+    lbl_message.grid(  row=idx, column=7, sticky="w", pady=5)
 
+    labels_timestamp[topic] = lbl_timestamp
     labels_count[topic] = lbl_cnt
     labels_age[topic] = lbl_age
     labels_full[topic] = lbl_full
-    blink_state[topic] = False
+    labels_message[topic] = lbl_message
+    log_buttons[topic] = chk_log
 
 # --- Update UI ---
 def update_ui():
@@ -115,47 +194,121 @@ def update_ui():
         ts = last_timestamp[topic]
 
         if ts is None:
+            timestamp_txt = "no msg"
             age_txt = "no msg"
             delta = 9999
         else:
+            timestamp_txt = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
             delta = now - ts
             age_txt = f"{delta:4.1f}s"
 
         # Color logic
         if ts is None or delta >= 60:
-            blink_state[topic] = not blink_state[topic]
-            color = "red" if blink_state[topic] else "black"
+            color = "red"
         elif delta < 5:
             color = "#00FF66"
         else:
             color = "yellow"
 
+        labels_timestamp[topic].config(text=timestamp_txt, fg=color)
         labels_count[topic].config(text=str(cnt), fg=color)
         labels_age[topic].config(text=age_txt, fg=color)
         labels_full[topic].config(text=last_full_delta[topic], fg=color)
+        labels_message[topic].config(text=last_message[topic], fg=color)
 
     # Update line PING
     fails = ping_sent - ping_received
-    rate = (ping_received / ping_sent * 100) if ping_sent > 0 else 0.0
 
     ping_text.configure(state="normal")
     ping_text.delete("1.0", tk.END)
 
     ping_text.insert(tk.END, f"Ping sent: {ping_sent}   ", "white")
     ping_text.insert(tk.END, f"Received: {ping_received}   ", "green")
-    ping_text.insert(tk.END, f"Fail: {fails}   ", "red")
-    ping_text.insert(tk.END, f"Rate: {rate:.2f}%", "white")
+    ping_text.insert(tk.END, f"Fail: {fails}", "red")
 
     ping_text.configure(state="disabled")
 
     root.after(500, update_ui)
 
 # --- MQTT ---
+def archive_log_file():
+    if not os.path.exists(LOG_FILE):
+        return
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    archived_file = f"mqtt_monitor_{timestamp}.log"
+    suffix = 1
+    while os.path.exists(archived_file):
+        archived_file = f"mqtt_monitor_{timestamp}_{suffix}.log"
+        suffix += 1
+    os.replace(LOG_FILE, archived_file)
+
+def select_log_topic(topic):
+    global active_log_topic
+
+    if not log_enabled[topic].get():
+        if active_log_topic == topic:
+            active_log_topic = None
+            log_button_text[topic].set("OFF")
+            archive_log_file()
+        return
+
+    if active_log_topic is not None and active_log_topic != topic:
+        log_enabled[active_log_topic].set(False)
+        log_button_text[active_log_topic].set("OFF")
+        archive_log_file()
+
+    active_log_topic = topic
+    log_full[topic] = False
+    log_buttons[topic].config(
+        bg="black",
+        activebackground="black",
+        selectcolor="#00AA44"
+    )
+    log_button_text[topic].set("ON")
+    try:
+        with open(LOG_FILE, "w", encoding="utf-8") as log_file:
+            log_file.write(f"Topic: {topic}\n\n")
+    except OSError as error:
+        print(f"Unable to create log file: {error}")
+
 def on_connect(client, userdata, flags, rc, properties=None):
     for topic, addr in TOPICS:
         client.subscribe(topic)
 
     root.after(1000, send_ping)
+
+def write_log(topic, timestamp, message):
+    if active_log_topic != topic or log_full[topic]:
+        return
+
+    try:
+        clean_message = message.replace("\r", " ").replace("\n", " ")
+        log_line = f"{timestamp} {clean_message}\n"
+        log_line_size = len(log_line.encode("utf-8"))
+        current_size = os.path.getsize(LOG_FILE) if os.path.exists(LOG_FILE) else 0
+
+        if current_size + log_line_size > LOG_MAX_SIZE:
+            log_full[topic] = True
+            log_buttons[topic].config(
+                bg="#FF4444",
+                activebackground="#FF4444",
+                selectcolor="#FF4444"
+            )
+            return
+
+        with open(LOG_FILE, "a", encoding="utf-8") as log_file:
+            log_file.write(log_line)
+
+        if current_size + log_line_size >= LOG_MAX_SIZE:
+            log_full[topic] = True
+            log_buttons[topic].config(
+                bg="#FF4444",
+                activebackground="#FF4444",
+                selectcolor="#FF4444"
+            )
+    except OSError as error:
+        print(f"Unable to write log file: {error}")
 
 def on_message(client, userdata, msg):
     global ping_received
@@ -184,7 +337,8 @@ def on_message(client, userdata, msg):
 
     counters[topic] += 1
     last_timestamp[topic] = now
-    blink_state[topic] = False
+    last_message[topic] = msg.payload.decode("utf-8", errors="replace")
+    write_log(topic, datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S"), last_message[topic])
 
 client = mqtt.Client(CallbackAPIVersion.VERSION2)
 client.on_connect = on_connect

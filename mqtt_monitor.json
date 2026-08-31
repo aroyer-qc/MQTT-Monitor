@@ -1,0 +1,30 @@
+{
+    "broker": "192.168.0.254",
+    "port": 1883,
+    "topics": [
+        {
+            "topic": "devices/ModuleX/request",
+            "address": "192.168.0.254"
+        },
+        {
+            "topic": "devices/ModuleX/result",
+            "address": "192.168.0.254"
+        },
+        {
+            "topic": "devices/ModuleX/Report/12",
+            "address": "192.168.0.254"
+        },
+        {
+            "topic": "devices/ModuleX/Report/221",
+            "address": "192.168.0.254"
+        },
+        {
+            "topic": "devices/3A0022000151363530373735/infra/log",
+            "address": "192.168.0.254"
+        },
+        {
+            "topic": "monitor/ping",
+            "address": "LOCAL"
+        }
+    ]
+}
