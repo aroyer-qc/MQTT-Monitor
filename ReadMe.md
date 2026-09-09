@@ -122,29 +122,27 @@ create an installer from `dist\MQTT-Monitor.exe`, but it is not required.
 ## Configuration
 
 Edit `mqtt_monitor.json` with Notepad. The file contains the broker address,
-port, and the topics displayed by the tool:
+port, the topics displayed by the tool, and the log file size limit:
 
 ```json
 {
   "broker": "192.168.0.254",
   "port": 1883,
+  "log_max_size": 512000,
   "topics": [
-    {
-      "topic": "devices/ModuleX/request",
-      "address": "192.168.0.10"
-    },
-    {
-      "topic": "monitor/ping",
-      "address": "LOCAL"
-    }
+    "devices/ModuleX/request",
+    "monitor/ping"
   ]
 }
 ```
 
-To add a topic, copy one complete topic object, change its `topic` and
-`address`, save the file, and restart the tool. Keep the JSON commas and
-brackets valid. If the file is missing or invalid, the application uses the
-default configuration built into the script.
+`log_max_size` is the maximum size of `mqtt_monitor.log` in bytes. It is
+optional; when omitted, the tool uses 512000 bytes (500 KB).
+
+To add a topic, copy one topic line, change its value, save the file, and
+restart the tool. Keep the JSON commas and brackets valid. If the file is
+missing or invalid, the application uses the default configuration built into
+the script.
 
 ---
 
