@@ -1,4 +1,5 @@
 import base64
+import ctypes
 import json
 import os
 import sys
@@ -62,6 +63,13 @@ ping_sent = 0
 ping_received = 0
 ping_loop_started = False
 mqtt_connected = False
+
+# Without an explicit AppUserModelID, Windows groups the app with python.exe and shows the Python icon.
+if sys.platform == "win32":
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("mqttmonitor.v1")
+    except (AttributeError, OSError):
+        pass
 
 root = tk.Tk()
 
