@@ -15,6 +15,7 @@ from paho.mqtt.client import CallbackAPIVersion
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 CONFIG_FILE = os.path.join(APP_DIR, "mqtt_monitor.json")
 LOG_FILE = os.path.join(APP_DIR, "mqtt_monitor.log")
+DIAG_FILE = os.path.join(APP_DIR, "mqtt_monitor_diag.log")
 DEFAULT_LOG_MAX_SIZE = 500 * 1024
 
 
@@ -22,7 +23,10 @@ def load_config():
     with open(CONFIG_FILE, "r", encoding="utf-8-sig") as config_file:
         config = json.load(config_file)
 
-    broker = config["broker"]
+    # Invisible characters pasted into the host name make getaddrinfo fail even on a literal IP.
+    broker = "".join(ch for ch in str(config["broker"]).strip() if ch.isprintable() and not ch.isspace())
+    if not broker:
+        raise ValueError("broker is empty")
     port = int(config["port"])
     topics = [
         entry["topic"] if isinstance(entry, dict) else entry
@@ -33,7 +37,10 @@ def load_config():
     log_max_size = int(config.get("log_max_size", DEFAULT_LOG_MAX_SIZE))
     if log_max_size <= 0:
         raise ValueError("log_max_size must be greater than 0")
-    return broker, port, topics, log_max_size
+    username = config.get("username") or None
+    password = config.get("password") or None
+    use_tls = bool(config.get("tls", False))
+    return broker, port, topics, log_max_size, username, password, use_tls
 
 
 def abort(message):
@@ -44,11 +51,22 @@ def abort(message):
     sys.exit(1)
 
 
+def log_diagnostic(message):
+    # The exe is built without a console, so connection errors must go to a file.
+    try:
+        if os.path.exists(DIAG_FILE) and os.path.getsize(DIAG_FILE) > 256 * 1024:
+            os.remove(DIAG_FILE)
+        with open(DIAG_FILE, "a", encoding="utf-8") as diag_file:
+            diag_file.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n")
+    except OSError:
+        pass
+
+
 if not os.path.isfile(CONFIG_FILE):
     abort(f"Configuration file not found:\n{CONFIG_FILE}")
 
 try:
-    BROKER, PORT, TOPICS, LOG_MAX_SIZE = load_config()
+    BROKER, PORT, TOPICS, LOG_MAX_SIZE, USERNAME, PASSWORD, USE_TLS = load_config()
 except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
     abort(f"Invalid configuration file:\n{CONFIG_FILE}\n\n{error}")
 
@@ -63,6 +81,11 @@ ping_sent = 0
 ping_received = 0
 ping_loop_started = False
 mqtt_connected = False
+
+# Last connection failure reason, displayed in the status line (the exe has no console).
+connection_status = "connecting..."
+connect_attempt_time = None
+CONNACK_TIMEOUT = 10.0
 
 # Without an explicit AppUserModelID, Windows groups the app with python.exe and shows the Python icon.
 if sys.platform == "win32":
@@ -91,9 +114,12 @@ root.minsize(1700, 500)
 FONT = ("Courier New", 12)
 
 # ---Special line PING (multicolor) ---
+top_frame = tk.Frame(root, bg="black")
+top_frame.pack(pady=(10, 5))
+
 ping_text = tk.Text(
-    root,
-    height=1,
+    top_frame,
+    height=2,
     width=100,
     bg="black",
     fg="white",
@@ -101,13 +127,40 @@ ping_text = tk.Text(
     bd=0,
     highlightthickness=0
 )
-ping_text.pack(pady=(10, 5))
+ping_text.pack(side="left")
 ping_text.configure(state="disabled")
+
+
+def make_top_button(text, command):
+    return tk.Button(
+        top_frame,
+        text=text,
+        width=8,
+        command=command,
+        bg="black",
+        activebackground="black",
+        fg="yellow",
+        activeforeground="yellow",
+        font=FONT,
+        relief="raised",
+        overrelief="groove",
+        bd=1,
+        highlightthickness=1,
+        highlightbackground="#666666"
+    )
+
+
+edit_button = make_top_button("Edit", lambda: edit_config())
+edit_button.pack(side="left", anchor="n", padx=(10, 0))
+
+reload_button = make_top_button("Reload", lambda: reload_config())
+reload_button.pack(side="left", anchor="n", padx=(5, 0))
 
 # Colors tags
 ping_text.tag_config("green", foreground="#00FF66")
 ping_text.tag_config("red", foreground="#FF4444")
 ping_text.tag_config("white", foreground="white")
+ping_text.tag_config("yellow", foreground="#FFCC00")
 
 # --- Main Table ---
 frame = tk.Frame(root, bg="black")
@@ -119,6 +172,7 @@ labels_age = {}
 labels_full = {}
 labels_timestamp = {}
 labels_message = {}
+labels_topic = {}
 log_enabled = {}
 log_button_text = {}
 log_buttons = {}
@@ -143,50 +197,76 @@ hdr_full.grid(     row=0, column=5, sticky="w", padx=(0, 38))
 hdr_message.grid(  row=0, column=6, sticky="w")
 
 # --- Static lines ---
-for idx, topic in enumerate(TOPICS, start=1):
-    log_enabled[topic] = tk.BooleanVar(value=False)
-    log_button_text[topic] = tk.StringVar(value="OFF")
-    log_full[topic] = False
-    chk_log = tk.Checkbutton(
-        frame,
-        variable=log_enabled[topic],
-        textvariable=log_button_text[topic],
-        indicatoron=False,
-        width=3,
-        command=lambda selected_topic=topic: select_log_topic(selected_topic),
-        bg="black",
-        activebackground="black",
-        fg="white",
-        activeforeground="white",
-        selectcolor="#00AA44",
-        relief="raised",
-        overrelief="groove",
-        bd=1,
-        highlightthickness=1,
-        highlightbackground="#666666",
-        highlightcolor="yellow"
-    )
-    lbl_timestamp = tk.Label(frame, text="no msg", width=19, anchor="w", fg="red", bg="black", font=FONT)
-    lbl_topic = tk.Label(frame, text=topic, fg="white", bg="black", font=FONT)
-    lbl_cnt   = tk.Label(frame, text="0", width=5, anchor="w", fg="red", bg="black", font=FONT)
-    lbl_age   = tk.Label(frame, text="no msg", width=8, anchor="w", fg="red", bg="black", font=FONT)
-    lbl_full  = tk.Label(frame, text="no msg", width=8, anchor="w", fg="red", bg="black", font=FONT)
-    lbl_message = tk.Label(frame, text="no msg", width=60, anchor="w", fg="red", bg="black", font=FONT)
+def build_topic_rows():
+    global active_log_topic
 
-    chk_log.grid(      row=idx, column=0, sticky="w", padx=(0, 38), pady=5)
-    lbl_timestamp.grid(row=idx, column=1, sticky="w", padx=(0, 38), pady=5)
-    lbl_topic.grid(    row=idx, column=2, sticky="w", padx=(0, 38), pady=5)
-    lbl_cnt.grid(      row=idx, column=3, sticky="w", padx=(0, 38), pady=5)
-    lbl_age.grid(      row=idx, column=4, sticky="w", padx=(0, 38), pady=5)
-    lbl_full.grid(     row=idx, column=5, sticky="w", padx=(0, 38), pady=5)
-    lbl_message.grid(  row=idx, column=6, sticky="w", pady=5)
+    active_log_topic = None
+    for widgets in (labels_timestamp, labels_count, labels_age, labels_full,
+                    labels_message, labels_topic, log_buttons):
+        for widget in widgets.values():
+            widget.destroy()
+        widgets.clear()
+    log_enabled.clear()
+    log_button_text.clear()
+    log_full.clear()
 
-    labels_timestamp[topic] = lbl_timestamp
-    labels_count[topic] = lbl_cnt
-    labels_age[topic] = lbl_age
-    labels_full[topic] = lbl_full
-    labels_message[topic] = lbl_message
-    log_buttons[topic] = chk_log
+    for idx, topic in enumerate(TOPICS, start=1):
+        log_enabled[topic] = tk.BooleanVar(value=False)
+        log_button_text[topic] = tk.StringVar(value="OFF")
+        log_full[topic] = False
+        chk_log = tk.Checkbutton(
+            frame,
+            variable=log_enabled[topic],
+            textvariable=log_button_text[topic],
+            indicatoron=False,
+            width=3,
+            command=lambda selected_topic=topic: select_log_topic(selected_topic),
+            bg="black",
+            activebackground="black",
+            fg="white",
+            activeforeground="white",
+            selectcolor="#00AA44",
+            relief="raised",
+            overrelief="groove",
+            bd=1,
+            highlightthickness=1,
+            highlightbackground="#666666",
+            highlightcolor="yellow"
+        )
+        lbl_timestamp = tk.Label(frame, text="no msg", width=19, anchor="w", fg="red", bg="black", font=FONT)
+        lbl_topic = tk.Label(frame, text=topic, fg="white", bg="black", font=FONT)
+        lbl_cnt   = tk.Label(frame, text="0", width=5, anchor="w", fg="red", bg="black", font=FONT)
+        lbl_age   = tk.Label(frame, text="no msg", width=8, anchor="w", fg="red", bg="black", font=FONT)
+        lbl_full  = tk.Label(frame, text="no msg", width=8, anchor="w", fg="red", bg="black", font=FONT)
+        lbl_message = tk.Label(frame, text="no msg", width=60, anchor="w", fg="red", bg="black", font=FONT)
+
+        chk_log.grid(      row=idx, column=0, sticky="w", padx=(0, 38), pady=5)
+        lbl_timestamp.grid(row=idx, column=1, sticky="w", padx=(0, 38), pady=5)
+        lbl_topic.grid(    row=idx, column=2, sticky="w", padx=(0, 38), pady=5)
+        lbl_cnt.grid(      row=idx, column=3, sticky="w", padx=(0, 38), pady=5)
+        lbl_age.grid(      row=idx, column=4, sticky="w", padx=(0, 38), pady=5)
+        lbl_full.grid(     row=idx, column=5, sticky="w", padx=(0, 38), pady=5)
+        lbl_message.grid(  row=idx, column=6, sticky="w", pady=5)
+
+        labels_timestamp[topic] = lbl_timestamp
+        labels_count[topic] = lbl_cnt
+        labels_age[topic] = lbl_age
+        labels_full[topic] = lbl_full
+        labels_message[topic] = lbl_message
+        labels_topic[topic] = lbl_topic
+        log_buttons[topic] = chk_log
+
+
+build_topic_rows()
+
+warning_label = tk.Label(
+    root,
+    text="\nDO NOT CLOSE THIS APPLICATION",
+    fg="yellow",
+    bg="black",
+    font=("Courier New", 14, "bold")
+)
+warning_label.pack(pady=(0, 15))
 
 # --- Update UI ---
 def update_ui():
@@ -221,8 +301,6 @@ def update_ui():
         labels_message[topic].config(text=last_message[topic], fg=color)
 
     # Update line PING
-    fails = ping_sent - ping_received
-
     ping_text.configure(state="normal")
     ping_text.delete("1.0", tk.END)
 
@@ -230,8 +308,9 @@ def update_ui():
     ping_text.insert(tk.END, "CONNECTED   " if mqtt_connected else "DISCONNECTED   ",
                      "green" if mqtt_connected else "red")
     ping_text.insert(tk.END, f"Ping sent: {ping_sent}   ", "white")
-    ping_text.insert(tk.END, f"Received: {ping_received}   ", "green")
-    ping_text.insert(tk.END, f"Fail: {fails}", "red")
+    ping_text.insert(tk.END, f"Received: {ping_received}", "green")
+    if not mqtt_connected:
+        ping_text.insert(tk.END, f"\n{connection_status}", "yellow")
 
     ping_text.configure(state="disabled")
 
@@ -280,13 +359,16 @@ def select_log_topic(topic):
         print(f"Unable to create log file: {error}")
 
 def on_connect(client, userdata, flags, rc, properties=None):
-    global mqtt_connected, ping_loop_started
+    global mqtt_connected, ping_loop_started, connection_status
 
     if rc.is_failure:
         mqtt_connected = False
+        connection_status = f"Broker refused the connection: {rc} (code {getattr(rc, 'value', rc)})"
+        log_diagnostic(connection_status)
         return
 
     mqtt_connected = True
+    connection_status = "connected"
     for topic in TOPICS:
         client.subscribe(topic)
 
@@ -356,10 +438,6 @@ def on_message(client, userdata, msg):
     last_message[topic] = msg.payload.decode("utf-8", errors="replace")
     write_log(topic, datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S"), last_message[topic])
 
-client = mqtt.Client(CallbackAPIVersion.VERSION2)
-client.on_connect = on_connect
-client.on_message = on_message
-
 reconnect_scheduled = False
 
 def schedule_reconnect():
@@ -370,20 +448,94 @@ def schedule_reconnect():
     root.after(5000, connect_broker)
 
 def on_disconnect(client, userdata, flags, rc, properties=None):
-    global mqtt_connected
+    global mqtt_connected, connection_status
     mqtt_connected = False
+    if not connection_status.startswith("Broker refused"):
+        connection_status = f"Disconnected by the broker: {rc}"
+        log_diagnostic(connection_status)
     schedule_reconnect()
 
-client.on_disconnect = on_disconnect
+def create_client():
+    # TLS and credentials cannot be changed on a live client, so a reload builds a new one.
+    new_client = mqtt.Client(CallbackAPIVersion.VERSION2)
+    if USERNAME is not None:
+        new_client.username_pw_set(USERNAME, PASSWORD)
+    if USE_TLS:
+        new_client.tls_set()
+    new_client.on_connect = on_connect
+    new_client.on_message = on_message
+    new_client.on_disconnect = on_disconnect
+    return new_client
+
+client = create_client()
 
 def connect_broker():
-    global reconnect_scheduled
+    global reconnect_scheduled, connection_status, connect_attempt_time
     reconnect_scheduled = False
+    if mqtt_connected:
+        return
+    if connect_attempt_time is not None and time.time() - connect_attempt_time < CONNACK_TIMEOUT:
+        return
     try:
         client.connect(BROKER, PORT, 60)
+        connect_attempt_time = time.time()
+        connection_status = f"TCP connected to {BROKER}:{PORT}, waiting for CONNACK..."
     except OSError as error:
-        print(f"Unable to reach {BROKER}:{PORT}: {error}")
+        connect_attempt_time = None
+        connection_status = f"Unable to reach {BROKER!r}:{PORT}: {error}"
+        log_diagnostic(connection_status)
         schedule_reconnect()
+
+def edit_config():
+    # Opens the JSON with whatever editor is associated with .json (Notepad by default).
+    try:
+        os.startfile(CONFIG_FILE)
+    except OSError as error:
+        messagebox.showerror("MQTT Monitor", f"Unable to open the configuration file:\n{CONFIG_FILE}\n\n{error}")
+
+
+def reload_config():
+    global BROKER, PORT, TOPICS, LOG_MAX_SIZE, USERNAME, PASSWORD, USE_TLS
+    global client, mqtt_connected, connection_status, connect_attempt_time
+    global ping_sent, ping_received
+
+    try:
+        (BROKER, PORT, new_topics, LOG_MAX_SIZE,
+         USERNAME, PASSWORD, USE_TLS) = load_config()
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
+        connection_status = f"Invalid configuration file: {error}"
+        log_diagnostic(connection_status)
+        messagebox.showerror("MQTT Monitor", f"Invalid configuration file:\n{CONFIG_FILE}\n\n{error}")
+        return
+
+    if new_topics != TOPICS:
+        TOPICS = new_topics
+        counters.clear()
+        last_timestamp.clear()
+        last_full_delta.clear()
+        last_message.clear()
+        for topic in TOPICS:
+            counters[topic] = 0
+            last_timestamp[topic] = None
+            last_full_delta[topic] = "no msg"
+            last_message[topic] = "no msg"
+        build_topic_rows()
+
+    try:
+        if client.socket() is not None:
+            client.disconnect()
+            client.loop(timeout=0.1)
+    except OSError:
+        pass
+
+    mqtt_connected = False
+    connect_attempt_time = None
+    ping_sent = 0
+    ping_received = 0
+    client = create_client()
+    connection_status = "reloading configuration..."
+    log_diagnostic(f"Configuration reloaded, connecting to {BROKER}:{PORT}")
+    connect_broker()
 
 # --- PING loop ---
 def send_ping():
@@ -394,16 +546,32 @@ def send_ping():
     root.after(2000, send_ping)
 
 def mqtt_loop():
-    global mqtt_connected
+    global mqtt_connected, connection_status, connect_attempt_time
 
     # The network loop must keep running while unconnected so CONNACK can be processed.
     if client.socket() is not None:
         try:
             client.loop(timeout=1.0)
         except OSError as error:
-            print(f"Connection lost: {error}")
+            connection_status = f"Connection lost: {error}"
+            log_diagnostic(connection_status)
             mqtt_connected = False
+            connect_attempt_time = None
             schedule_reconnect()
+
+    # A silent broker (TLS expected, filtered port) accepts the TCP socket but never sends CONNACK.
+    if (not mqtt_connected and connect_attempt_time is not None
+            and time.time() - connect_attempt_time > CONNACK_TIMEOUT):
+        connect_attempt_time = None
+        connection_status = (f"No CONNACK from {BROKER}:{PORT} after {CONNACK_TIMEOUT:.0f}s "
+                             f"(TLS required? firewall? wrong port?)")
+        log_diagnostic(connection_status)
+        try:
+            client.disconnect()
+        except OSError:
+            pass
+        schedule_reconnect()
+
     root.after(10, mqtt_loop)
 
 connect_broker()
