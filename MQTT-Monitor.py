@@ -17,6 +17,10 @@ CONFIG_FILE = os.path.join(APP_DIR, "mqtt_monitor.json")
 LOG_FILE = os.path.join(APP_DIR, "mqtt_monitor.log")
 DIAG_FILE = os.path.join(APP_DIR, "mqtt_monitor_diag.log")
 DEFAULT_LOG_MAX_SIZE = 500 * 1024
+WINDOW_TITLE = "MQTT Monitor"
+SINGLE_INSTANCE_MUTEX = "Global\\MQTT-Monitor-SingleInstance"
+ERROR_ALREADY_EXISTS = 183
+SW_RESTORE = 9
 
 
 def load_config():
@@ -28,10 +32,17 @@ def load_config():
     if not broker:
         raise ValueError("broker is empty")
     port = int(config["port"])
-    topics = [
-        entry["topic"] if isinstance(entry, dict) else entry
-        for entry in config["topics"]
-    ]
+    topics = []
+    auto_log_topic = None
+    for entry in config["topics"]:
+        if isinstance(entry, dict):
+            topic = entry["topic"]
+            # Only one topic can be logged at a time, so the first "on" wins.
+            if auto_log_topic is None and str(entry.get("auto_log", "off")).strip().lower() == "on":
+                auto_log_topic = topic
+        else:
+            topic = entry
+        topics.append(topic)
     if not topics:
         raise ValueError("the topics list is empty")
     log_max_size = int(config.get("log_max_size", DEFAULT_LOG_MAX_SIZE))
@@ -40,7 +51,8 @@ def load_config():
     username = config.get("username") or None
     password = config.get("password") or None
     use_tls = bool(config.get("tls", False))
-    return broker, port, topics, log_max_size, username, password, use_tls
+    restart_enabled = str(config.get("restart", "off")).strip().lower() == "on"
+    return broker, port, topics, log_max_size, username, password, use_tls, auto_log_topic, restart_enabled
 
 
 def abort(message):
@@ -62,11 +74,31 @@ def log_diagnostic(message):
         pass
 
 
+def enforce_single_instance():
+    # The watchdog task relaunches the exe, so a second copy must never start.
+    if sys.platform != "win32":
+        return
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_MUTEX):
+        return
+    if ctypes.get_last_error() != ERROR_ALREADY_EXISTS:
+        return
+    existing = ctypes.windll.user32.FindWindowW(None, WINDOW_TITLE)
+    if existing:
+        ctypes.windll.user32.ShowWindow(existing, SW_RESTORE)
+        ctypes.windll.user32.SetForegroundWindow(existing)
+    log_diagnostic("Another instance is already running, exiting.")
+    sys.exit(0)
+
+
+enforce_single_instance()
+
 if not os.path.isfile(CONFIG_FILE):
     abort(f"Configuration file not found:\n{CONFIG_FILE}")
 
 try:
-    BROKER, PORT, TOPICS, LOG_MAX_SIZE, USERNAME, PASSWORD, USE_TLS = load_config()
+    (BROKER, PORT, TOPICS, LOG_MAX_SIZE,
+     USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC, RESTART_ENABLED) = load_config()
 except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
     abort(f"Invalid configuration file:\n{CONFIG_FILE}\n\n{error}")
 
@@ -106,7 +138,7 @@ tmp_ico.write(base64.b64decode(ico_data))
 tmp_ico.close()
 root.iconbitmap(tmp_ico.name)
 
-root.title("MQTT Monitor")
+root.title(WINDOW_TITLE)
 root.configure(bg="black")
 root.geometry("1700x500")
 root.minsize(1700, 500)
@@ -131,11 +163,12 @@ ping_text.pack(side="left")
 ping_text.configure(state="disabled")
 
 
-def make_top_button(text, command):
+def make_top_button(text, command, width=8, textvariable=None):
     return tk.Button(
         top_frame,
         text=text,
-        width=8,
+        textvariable=textvariable,
+        width=width,
         command=command,
         bg="black",
         activebackground="black",
@@ -155,6 +188,41 @@ edit_button.pack(side="left", anchor="n", padx=(10, 0))
 
 reload_button = make_top_button("Reload", lambda: reload_config())
 reload_button.pack(side="left", anchor="n", padx=(5, 0))
+
+restart_button_text = tk.StringVar()
+restart_button = make_top_button("", lambda: toggle_restart(), width=13,
+                                 textvariable=restart_button_text)
+restart_button.pack(side="left", anchor="n", padx=(5, 0))
+
+
+def update_restart_button():
+    restart_button_text.set("Restart [ON]" if RESTART_ENABLED else "Restart [OFF]")
+    color = "#00FF66" if RESTART_ENABLED else "yellow"
+    restart_button.config(fg=color, activeforeground=color)
+
+
+def toggle_restart():
+    # The flag is read by watchdog.ps1, so it must be written back to the JSON file.
+    global RESTART_ENABLED
+
+    new_value = "off" if RESTART_ENABLED else "on"
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8-sig") as config_file:
+            config = json.load(config_file)
+        config["restart"] = new_value
+        with open(CONFIG_FILE, "w", encoding="utf-8") as config_file:
+            json.dump(config, config_file, indent=2)
+            config_file.write("\n")
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        messagebox.showerror("MQTT Monitor",
+                             f"Unable to update the configuration file:\n{CONFIG_FILE}\n\n{error}")
+        return
+
+    RESTART_ENABLED = new_value == "on"
+    update_restart_button()
+
+
+update_restart_button()
 
 # Colors tags
 ping_text.tag_config("green", foreground="#00FF66")
@@ -358,6 +426,17 @@ def select_log_topic(topic):
     except OSError as error:
         print(f"Unable to create log file: {error}")
 
+def apply_auto_log():
+    # A topic flagged "auto_log": "on" in the JSON starts logging without clicking its button.
+    if AUTO_LOG_TOPIC is None or AUTO_LOG_TOPIC not in log_enabled:
+        return
+    if active_log_topic == AUTO_LOG_TOPIC:
+        return
+    log_enabled[AUTO_LOG_TOPIC].set(True)
+    select_log_topic(AUTO_LOG_TOPIC)
+
+apply_auto_log()
+
 def on_connect(client, userdata, flags, rc, properties=None):
     global mqtt_connected, ping_loop_started, connection_status
 
@@ -495,13 +574,13 @@ def edit_config():
 
 
 def reload_config():
-    global BROKER, PORT, TOPICS, LOG_MAX_SIZE, USERNAME, PASSWORD, USE_TLS
+    global BROKER, PORT, TOPICS, LOG_MAX_SIZE, USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC
     global client, mqtt_connected, connection_status, connect_attempt_time
-    global ping_sent, ping_received
+    global ping_sent, ping_received, RESTART_ENABLED
 
     try:
         (BROKER, PORT, new_topics, LOG_MAX_SIZE,
-         USERNAME, PASSWORD, USE_TLS) = load_config()
+         USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC, RESTART_ENABLED) = load_config()
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
         connection_status = f"Invalid configuration file: {error}"
         log_diagnostic(connection_status)
@@ -520,6 +599,9 @@ def reload_config():
             last_full_delta[topic] = "no msg"
             last_message[topic] = "no msg"
         build_topic_rows()
+
+    apply_auto_log()
+    update_restart_button()
 
     try:
         if client.socket() is not None:

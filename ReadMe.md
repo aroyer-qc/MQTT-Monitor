@@ -129,8 +129,9 @@ port, the topics displayed by the tool, and the log file size limit:
   "broker": 127.0.0.1",
   "port": 1883,
   "log_max_size": 512000,
+  "restart": "on",
   "topics": [
-    "devices/ModuleX/request",
+    { "topic": "devices/ModuleX/request", "auto_log": "on" },
     "monitor/ping"
   ]
 }
@@ -138,6 +139,53 @@ port, the topics displayed by the tool, and the log file size limit:
 
 `log_max_size` is the maximum size of `mqtt_monitor.log` in bytes. It is
 optional; when omitted, the tool uses 512000 bytes (500 KB).
+
+A topic can be written either as a plain string or as an object with an
+`auto_log` field set to `"on"` or `"off"` (default `"off"`). A topic with
+`"auto_log": "on"` starts logging automatically at startup and after a
+`Reload`, exactly as if its `Log` button had been clicked. Because only one
+topic can be logged at a time, the first topic marked `"on"` is used.
+
+`restart` is read by `watchdog.ps1` only (see below). Set it to `"on"` to have
+the application started again after a reboot, `"off"` (or omit it) to disable
+it. The `Restart ON` / `Restart OFF` button in the toolbar toggles this value
+and saves it back to `mqtt_monitor.json`.
+
+---
+
+## Automatic start after a reboot
+
+The application shows a window, so it cannot run as a real Windows service
+(services run in session 0 and cannot display a GUI). A scheduled task running
+under the logged-on user is used instead.
+
+Install it once, from the folder containing `MQTT-Monitor.exe`:
+
+```text
+.\install-watchdog.ps1
+```
+
+This creates the task `MQTT Monitor Watchdog`, which runs `watchdog.ps1` at
+every user logon, so the tool comes back after a PC reboot. The task has no
+other trigger: if the application is closed while Windows stays on, it is not
+restarted.
+
+`watchdog.ps1` starts `MQTT-Monitor.exe` only when `mqtt_monitor.json` contains
+`"restart": "on"` and no `MQTT-Monitor` process is already running. Setting
+`"restart": "off"` disables the automatic start without removing the task.
+
+To remove the task:
+
+```text
+.\install-watchdog.ps1 -Remove
+```
+
+### Single instance
+
+The application takes a named Windows mutex at startup. If a second copy is
+started (by the watchdog, a double-click, or the logon trigger), it brings the
+existing window to the front and exits immediately, so only one instance can
+ever run.
 
 To add a topic, copy one topic line, change its value, save the file, and
 restart the tool. Keep the JSON commas and brackets valid. If the file is
