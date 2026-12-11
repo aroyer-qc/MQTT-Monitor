@@ -139,27 +139,44 @@ tmp_ico.close()
 root.iconbitmap(tmp_ico.name)
 
 root.title(WINDOW_TITLE)
-root.configure(bg="black")
-root.geometry("1700x500")
-root.minsize(1700, 500)
+BACKGROUND = "#F2F2F2"
+PANEL = "#FFFFFF"
+TEXT = "#333333"
+ACCENT = "#3583B5"
+BUTTON = "#E5E5E5"
+GREEN = "#16743C"
+AMBER = "#956100"
+RED = "#B52B38"
+FONT = ("Segoe UI", 10)
 
-FONT = ("Courier New", 12)
+root.configure(bg=BACKGROUND)
+root.geometry("1300x600")
+root.minsize(800, 450)
 
-# ---Special line PING (multicolor) ---
-top_frame = tk.Frame(root, bg="black")
-top_frame.pack(pady=(10, 5))
+heading = tk.Frame(root, bg=BACKGROUND)
+heading.pack(fill="x", padx=18, pady=(14, 8))
+tk.Label(heading, text=WINDOW_TITLE, bg=BACKGROUND, fg=TEXT,
+         font=("Segoe UI", 17, "bold")).pack(side="left")
+
+top_frame = tk.Frame(heading, bg=BACKGROUND)
+top_frame.pack(side="right")
+
+status_frame = tk.LabelFrame(root, text=" CONNECTION ", bg=BACKGROUND, fg=ACCENT,
+                             font=("Segoe UI", 10, "bold"), padx=10, pady=8)
+status_frame.pack(fill="x", padx=18, pady=(0, 10))
 
 ping_text = tk.Text(
-    top_frame,
+    status_frame,
     height=2,
-    width=100,
-    bg="black",
-    fg="white",
-    font=("Courier New", 14),
+    width=1,
+    bg=BACKGROUND,
+    fg=TEXT,
+    font=FONT,
     bd=0,
-    highlightthickness=0
+    highlightthickness=0,
+    wrap="word"
 )
-ping_text.pack(side="left")
+ping_text.pack(fill="x", expand=True)
 ping_text.configure(state="disabled")
 
 
@@ -170,16 +187,17 @@ def make_top_button(text, command, width=8, textvariable=None):
         textvariable=textvariable,
         width=width,
         command=command,
-        bg="black",
-        activebackground="black",
-        fg="yellow",
-        activeforeground="yellow",
+        bg=BUTTON,
+        activebackground="#D9EAF3",
+        fg=TEXT,
+        activeforeground=TEXT,
         font=FONT,
         relief="raised",
         overrelief="groove",
         bd=1,
-        highlightthickness=1,
-        highlightbackground="#666666"
+        padx=5,
+        pady=3,
+        highlightthickness=0
     )
 
 
@@ -197,7 +215,7 @@ restart_button.pack(side="left", anchor="n", padx=(5, 0))
 
 def update_restart_button():
     restart_button_text.set("Restart [ON]" if RESTART_ENABLED else "Restart [OFF]")
-    color = "#00FF66" if RESTART_ENABLED else "yellow"
+    color = GREEN if RESTART_ENABLED else TEXT
     restart_button.config(fg=color, activeforeground=color)
 
 
@@ -225,14 +243,33 @@ def toggle_restart():
 update_restart_button()
 
 # Colors tags
-ping_text.tag_config("green", foreground="#00FF66")
-ping_text.tag_config("red", foreground="#FF4444")
-ping_text.tag_config("white", foreground="white")
-ping_text.tag_config("yellow", foreground="#FFCC00")
+ping_text.tag_config("green", foreground=GREEN)
+ping_text.tag_config("red", foreground=RED)
+ping_text.tag_config("white", foreground=TEXT)
+ping_text.tag_config("yellow", foreground=AMBER)
 
 # --- Main Table ---
-frame = tk.Frame(root, bg="black")
-frame.pack(fill="both", expand=True, padx=20, pady=20)
+table_panel = tk.LabelFrame(root, text=" TOPIC ACTIVITY ", bg=BACKGROUND, fg=ACCENT,
+                            font=("Segoe UI", 10, "bold"), padx=8, pady=8)
+table_panel.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+table_panel.grid_rowconfigure(0, weight=1)
+table_panel.grid_columnconfigure(0, weight=1)
+canvas = tk.Canvas(table_panel, bg=PANEL, highlightthickness=0)
+canvas.grid(row=0, column=0, sticky="nsew")
+vertical_scroll = tk.Scrollbar(table_panel, orient="vertical", command=canvas.yview)
+vertical_scroll.grid(row=0, column=1, sticky="ns")
+horizontal_scroll = tk.Scrollbar(table_panel, orient="horizontal", command=canvas.xview)
+horizontal_scroll.grid(row=1, column=0, sticky="ew")
+canvas.configure(yscrollcommand=vertical_scroll.set, xscrollcommand=horizontal_scroll.set)
+frame = tk.Frame(canvas, bg=PANEL)
+table_window = canvas.create_window((0, 0), window=frame, anchor="nw")
+
+def resize_table(event=None):
+    canvas.itemconfigure(table_window, width=max(canvas.winfo_width(), frame.winfo_reqwidth()))
+    canvas.configure(scrollregion=canvas.bbox("all"))
+
+frame.bind("<Configure>", resize_table)
+canvas.bind("<Configure>", resize_table)
 frame.grid_columnconfigure(6, weight=1)
 
 labels_count = {}
@@ -248,21 +285,11 @@ log_full = {}
 active_log_topic = None
 
 # --- header ---
-hdr_log       = tk.Label(frame, text="Log",          fg="yellow", bg="black", font=FONT)
-hdr_timestamp = tk.Label(frame, text="Timestamp",   fg="yellow", bg="black", font=FONT)
-hdr_topic   = tk.Label(frame, text="Topic",        fg="yellow", bg="black", font=FONT)
-hdr_cnt     = tk.Label(frame, text="Count",        fg="yellow", bg="black", font=FONT)
-hdr_age     = tk.Label(frame, text="Last Msg",     fg="yellow", bg="black", font=FONT)
-hdr_full    = tk.Label(frame, text="Last Refresh", fg="yellow", bg="black", font=FONT)
-hdr_message = tk.Label(frame, text="Last Message", fg="yellow", bg="black", font=FONT)
-
-hdr_log.grid(      row=0, column=0, sticky="w", padx=(0, 38))
-hdr_timestamp.grid(row=0, column=1, sticky="w", padx=(0, 38))
-hdr_topic.grid(    row=0, column=2, sticky="w", padx=(0, 38))
-hdr_cnt.grid(      row=0, column=3, sticky="w", padx=(0, 38))
-hdr_age.grid(      row=0, column=4, sticky="w", padx=(0, 38))
-hdr_full.grid(     row=0, column=5, sticky="w", padx=(0, 38))
-hdr_message.grid(  row=0, column=6, sticky="w")
+for column, title in enumerate(("Log", "Timestamp", "Topic", "Count", "Last Msg",
+                                "Last Refresh", "Last Message")):
+    tk.Label(frame, text=title, fg=ACCENT, bg=PANEL,
+             font=("Segoe UI", 10, "bold")).grid(
+                 row=0, column=column, sticky="w", padx=(10, 16), pady=(8, 6))
 
 # --- Static lines ---
 def build_topic_rows():
@@ -289,32 +316,27 @@ def build_topic_rows():
             indicatoron=False,
             width=3,
             command=lambda selected_topic=topic: select_log_topic(selected_topic),
-            bg="black",
-            activebackground="black",
-            fg="white",
-            activeforeground="white",
-            selectcolor="#00AA44",
+            bg=BUTTON,
+            activebackground="#D9EAF3",
+            fg=TEXT,
+            activeforeground=TEXT,
+            selectcolor="#D9EAF3",
+            font=FONT,
             relief="raised",
             overrelief="groove",
             bd=1,
-            highlightthickness=1,
-            highlightbackground="#666666",
-            highlightcolor="yellow"
+            highlightthickness=0
         )
-        lbl_timestamp = tk.Label(frame, text="no msg", width=19, anchor="w", fg="red", bg="black", font=FONT)
-        lbl_topic = tk.Label(frame, text=topic, fg="white", bg="black", font=FONT)
-        lbl_cnt   = tk.Label(frame, text="0", width=5, anchor="w", fg="red", bg="black", font=FONT)
-        lbl_age   = tk.Label(frame, text="no msg", width=8, anchor="w", fg="red", bg="black", font=FONT)
-        lbl_full  = tk.Label(frame, text="no msg", width=8, anchor="w", fg="red", bg="black", font=FONT)
-        lbl_message = tk.Label(frame, text="no msg", width=60, anchor="w", fg="red", bg="black", font=FONT)
+        lbl_timestamp = tk.Label(frame, text="no msg", width=19, anchor="w", fg=RED, bg=PANEL, font=FONT)
+        lbl_topic = tk.Label(frame, text=topic, anchor="w", fg=TEXT, bg=PANEL, font=FONT)
+        lbl_cnt = tk.Label(frame, text="0", width=5, anchor="w", fg=RED, bg=PANEL, font=FONT)
+        lbl_age = tk.Label(frame, text="no msg", width=8, anchor="w", fg=RED, bg=PANEL, font=FONT)
+        lbl_full = tk.Label(frame, text="no msg", width=10, anchor="w", fg=RED, bg=PANEL, font=FONT)
+        lbl_message = tk.Label(frame, text="no msg", width=40, anchor="w", fg=RED, bg=PANEL, font=FONT)
 
-        chk_log.grid(      row=idx, column=0, sticky="w", padx=(0, 38), pady=5)
-        lbl_timestamp.grid(row=idx, column=1, sticky="w", padx=(0, 38), pady=5)
-        lbl_topic.grid(    row=idx, column=2, sticky="w", padx=(0, 38), pady=5)
-        lbl_cnt.grid(      row=idx, column=3, sticky="w", padx=(0, 38), pady=5)
-        lbl_age.grid(      row=idx, column=4, sticky="w", padx=(0, 38), pady=5)
-        lbl_full.grid(     row=idx, column=5, sticky="w", padx=(0, 38), pady=5)
-        lbl_message.grid(  row=idx, column=6, sticky="w", pady=5)
+        for column, widget in enumerate((chk_log, lbl_timestamp, lbl_topic, lbl_cnt,
+                                         lbl_age, lbl_full, lbl_message)):
+            widget.grid(row=idx, column=column, sticky="w", padx=(10, 16), pady=4)
 
         labels_timestamp[topic] = lbl_timestamp
         labels_count[topic] = lbl_cnt
@@ -329,12 +351,12 @@ build_topic_rows()
 
 warning_label = tk.Label(
     root,
-    text="\nDO NOT CLOSE THIS APPLICATION",
-    fg="yellow",
-    bg="black",
-    font=("Courier New", 14, "bold")
+    text="DO NOT CLOSE THIS APPLICATION",
+    fg=AMBER,
+    bg=BACKGROUND,
+    font=("Segoe UI", 10, "bold")
 )
-warning_label.pack(pady=(0, 15))
+warning_label.pack(pady=(0, 12))
 
 # --- Update UI ---
 def update_ui():
@@ -356,11 +378,11 @@ def update_ui():
 
         # Color logic
         if ts is None or delta >= 60:
-            color = "red"
+            color = RED
         elif delta < 5:
-            color = "#00FF66"
+            color = GREEN
         else:
-            color = "yellow"
+            color = AMBER
 
         labels_timestamp[topic].config(text=timestamp_txt, fg=color)
         labels_count[topic].config(text=str(cnt), fg=color)
@@ -415,9 +437,11 @@ def select_log_topic(topic):
     active_log_topic = topic
     log_full[topic] = False
     log_buttons[topic].config(
-        bg="black",
-        activebackground="black",
-        selectcolor="#00AA44"
+        bg=BUTTON,
+        activebackground="#D9EAF3",
+        selectcolor="#D9EAF3",
+        fg=TEXT,
+        activeforeground=TEXT
     )
     log_button_text[topic].set("ON")
     try:
@@ -468,9 +492,11 @@ def write_log(topic, timestamp, message):
         if current_size + log_line_size > LOG_MAX_SIZE:
             log_full[topic] = True
             log_buttons[topic].config(
-                bg="#FF4444",
-                activebackground="#FF4444",
-                selectcolor="#FF4444"
+                bg=RED,
+                activebackground=RED,
+                selectcolor=RED,
+                fg=PANEL,
+                activeforeground=PANEL
             )
             return
 
@@ -480,9 +506,11 @@ def write_log(topic, timestamp, message):
         if current_size + log_line_size >= LOG_MAX_SIZE:
             log_full[topic] = True
             log_buttons[topic].config(
-                bg="#FF4444",
-                activebackground="#FF4444",
-                selectcolor="#FF4444"
+                bg=RED,
+                activebackground=RED,
+                selectcolor=RED,
+                fg=PANEL,
+                activeforeground=PANEL
             )
     except OSError as error:
         print(f"Unable to write log file: {error}")

@@ -2,26 +2,24 @@
   "broker": "192.168.69.69",
   "port": 1883,
   "log_max_size": 2048000,
-  "restart": "on",
+  "restart": "off",
   "topics": [
     {
-      "topic": "devices/44002D000751333330343337/opreport/5"
-    },
-    {
-      "topic": "devices/44002D000751333330343337/opreport/9"
-    },
-    {
-      "topic": "devices/44002D000751333330343337/opreport/15"
-    },
-    {
-      "topic": "devices/44002D000751333330343337/opreport/125"
-    },
-    {
-      "topic": "devices/44002D000751333330343337/opreport/127"
-    },
-    {
-      "topic": "devices/44002D000751333330343337/infra/log",
+      "topic": "devices/44002D000751333330343337/opreport/127",
       "auto_log": "on"
+    },
+    {
+      "topic": "devices/47002E000751333330343337/#",
+      "auto_log": "on"
+    },
+    {
+      "topic": "devices/44002D000751333330343337/infra/log"
+    },
+    {
+      "topic": "devices/47002E000751333330343337/infra/log"
+    },
+    {
+      "topic": "devices/47002E000751333330343337/hncp/result"
     },
     {
       "topic": "monitor/ping"

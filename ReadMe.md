@@ -18,7 +18,7 @@ It displays message activity for predefined MQTT topics and includes a built-in 
 - Built‑in MQTT ping test (sent every 2 seconds)  
 - Ping sent / received / failure counters  
 - Per-topic logging to `mqtt_monitor.log` (ON/OFF button, one topic at a time)  
-- Clean Tkinter UI with periodic refresh  
+- Resizable light-themed Tkinter dashboard with a scrollable topic table and periodic refresh
 
 ---
 
