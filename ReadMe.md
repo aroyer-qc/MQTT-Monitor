@@ -126,10 +126,11 @@ port, the topics displayed by the tool, and the log file size limit:
 
 ```json
 {
-  "broker": 127.0.0.1",
+  "broker": "127.0.0.1",
   "port": 1883,
   "log_max_size": 512000,
   "restart": "on",
+  "show_warning": "on",
   "topics": [
     { "topic": "devices/ModuleX/request", "auto_log": "on" },
     "monitor/ping"
@@ -150,6 +151,11 @@ topic can be logged at a time, the first topic marked `"on"` is used.
 the application started again after a reboot, `"off"` (or omit it) to disable
 it. The `Restart ON` / `Restart OFF` button in the toolbar toggles this value
 and saves it back to `mqtt_monitor.json`.
+
+`show_warning` controls the `DO NOT CLOSE THIS APPLICATION` message at the
+bottom of the window. Set it to `"on"` to show the message or `"off"` to hide
+it. It defaults to `"on"` and takes effect on startup or after clicking
+`Reload`.
 
 ---
 

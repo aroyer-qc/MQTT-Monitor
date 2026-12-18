@@ -3,6 +3,7 @@
   "port": 1883,
   "log_max_size": 2048000,
   "restart": "off",
+  "show_warning":"off",
   "topics": [
     {
       "topic": "devices/44002D000751333330343337/opreport/127",

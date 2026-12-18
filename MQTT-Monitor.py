@@ -1,5 +1,6 @@
 import base64
 import ctypes
+from ctypes import wintypes
 import json
 import os
 import sys
@@ -52,7 +53,9 @@ def load_config():
     password = config.get("password") or None
     use_tls = bool(config.get("tls", False))
     restart_enabled = str(config.get("restart", "off")).strip().lower() == "on"
-    return broker, port, topics, log_max_size, username, password, use_tls, auto_log_topic, restart_enabled
+    show_warning = str(config.get("show_warning", "on")).strip().lower() == "on"
+    return (broker, port, topics, log_max_size, username, password, use_tls,
+            auto_log_topic, restart_enabled, show_warning)
 
 
 def abort(message):
@@ -98,7 +101,8 @@ if not os.path.isfile(CONFIG_FILE):
 
 try:
     (BROKER, PORT, TOPICS, LOG_MAX_SIZE,
-     USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC, RESTART_ENABLED) = load_config()
+     USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC, RESTART_ENABLED,
+     SHOW_WARNING) = load_config()
 except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
     abort(f"Invalid configuration file:\n{CONFIG_FILE}\n\n{error}")
 
@@ -139,6 +143,7 @@ tmp_ico.close()
 root.iconbitmap(tmp_ico.name)
 
 root.title(WINDOW_TITLE)
+root.resizable(True, True)
 BACKGROUND = "#F2F2F2"
 PANEL = "#FFFFFF"
 TEXT = "#333333"
@@ -152,6 +157,45 @@ FONT = ("Segoe UI", 10)
 root.configure(bg=BACKGROUND)
 root.geometry("1300x600")
 root.minsize(800, 450)
+if sys.platform == "win32":
+    GA_ROOT = 2
+    GWL_STYLE = -16
+    WS_MAXIMIZEBOX = 0x00010000
+    WS_THICKFRAME = 0x00040000
+    SWP_FRAMECHANGED = 0x0020
+    SWP_NOZORDER = 0x0004
+    SWP_NOMOVE = 0x0002
+    SWP_NOSIZE = 0x0001
+    root.update_idletasks()
+    hwnd = root.winfo_id()
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    get_ancestor = user32.GetAncestor
+    get_ancestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    get_ancestor.restype = wintypes.HWND
+    get_window_long = user32.GetWindowLongW
+    get_window_long.argtypes = [wintypes.HWND, ctypes.c_int]
+    get_window_long.restype = ctypes.c_long
+    set_window_long = user32.SetWindowLongW
+    set_window_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    set_window_long.restype = ctypes.c_long
+    set_window_pos = user32.SetWindowPos
+    set_window_pos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT
+    ]
+    set_window_pos.restype = wintypes.BOOL
+
+    resize_hwnd = get_ancestor(hwnd, GA_ROOT)
+    if not resize_hwnd:
+        raise ctypes.WinError(ctypes.get_last_error())
+    style = get_window_long(resize_hwnd, GWL_STYLE)
+    if not style:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not set_window_long(resize_hwnd, GWL_STYLE, style | WS_THICKFRAME | WS_MAXIMIZEBOX):
+        raise ctypes.WinError(ctypes.get_last_error())
+    frame_flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE
+    if not set_window_pos(resize_hwnd, None, 0, 0, 0, 0, frame_flags):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 heading = tk.Frame(root, bg=BACKGROUND)
 heading.pack(fill="x", padx=18, pady=(14, 8))
@@ -336,7 +380,8 @@ def build_topic_rows():
 
         for column, widget in enumerate((chk_log, lbl_timestamp, lbl_topic, lbl_cnt,
                                          lbl_age, lbl_full, lbl_message)):
-            widget.grid(row=idx, column=column, sticky="w", padx=(10, 16), pady=4)
+            sticky = "ew" if column == 6 else "w"
+            widget.grid(row=idx, column=column, sticky=sticky, padx=(10, 16), pady=4)
 
         labels_timestamp[topic] = lbl_timestamp
         labels_count[topic] = lbl_cnt
@@ -356,7 +401,17 @@ warning_label = tk.Label(
     bg=BACKGROUND,
     font=("Segoe UI", 10, "bold")
 )
-warning_label.pack(pady=(0, 12))
+
+
+def update_warning_label():
+    if SHOW_WARNING:
+        if not warning_label.winfo_manager():
+            warning_label.pack(pady=(0, 12))
+    else:
+        warning_label.pack_forget()
+
+
+update_warning_label()
 
 # --- Update UI ---
 def update_ui():
@@ -603,12 +658,13 @@ def edit_config():
 
 def reload_config():
     global BROKER, PORT, TOPICS, LOG_MAX_SIZE, USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC
-    global client, mqtt_connected, connection_status, connect_attempt_time
+    global client, mqtt_connected, connection_status, connect_attempt_time, SHOW_WARNING
     global ping_sent, ping_received, RESTART_ENABLED
 
     try:
         (BROKER, PORT, new_topics, LOG_MAX_SIZE,
-         USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC, RESTART_ENABLED) = load_config()
+         USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC, RESTART_ENABLED,
+         SHOW_WARNING) = load_config()
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
         connection_status = f"Invalid configuration file: {error}"
         log_diagnostic(connection_status)
@@ -630,6 +686,7 @@ def reload_config():
 
     apply_auto_log()
     update_restart_button()
+    update_warning_label()
 
     try:
         if client.socket() is not None:
