@@ -17,7 +17,7 @@ It displays message activity for predefined MQTT topics and includes a built-in 
   - Red: no message for > 60s or no message received yet  
 - Built‑in MQTT ping test (sent every 2 seconds)  
 - Ping sent / received / failure counters  
-- Per-topic logging to `mqtt_monitor.log` (ON/OFF button, one topic at a time)  
+- Independent per-topic logging (ON/OFF button and a separate `.log` file per topic)
 - Resizable light-themed Tkinter dashboard with a scrollable topic table and periodic refresh
 
 ---
@@ -112,7 +112,8 @@ changes. Editing the JSON file does not require rebuilding the executable.
 - Windows Firewall or the network may block access to MQTT port `1883`.
 - If the broker address or topics change, edit `mqtt_monitor.json` and restart
   the application.
-- The application writes `mqtt_monitor.log` in its current working directory.
+- Enabled topics write timestamped messages to their own `.log` files beside the
+  application. Turning a topic's logger off archives that topic's log.
 
 For a more polished installation experience, a tool such as Inno Setup can
 create an installer from `dist\MQTT-Monitor.exe`, but it is not required.
@@ -138,14 +139,48 @@ port, the topics displayed by the tool, and the log file size limit:
 }
 ```
 
-`log_max_size` is the maximum size of `mqtt_monitor.log` in bytes. It is
+`log_max_size` is the maximum size of each topic's `.log` file in bytes. It is
 optional; when omitted, the tool uses 512000 bytes (500 KB).
+
+### Optional authentication and TLS
+
+Add these fields to the configuration object if your broker requires them:
+
+```json
+{
+  "broker": "mqtt.example.com",
+  "port": 8883,
+  "username": "mqtt_user",
+  "password": "your_password",
+  "tls": true,
+  "topics": ["monitor/ping"]
+}
+```
+
+- `username`: broker login name. Omit it or leave it empty to connect without
+  authentication.
+- `password`: password associated with `username`. It is only used when
+  `username` is provided.
+- `tls`: enables TLS encryption and certificate verification. Use the JSON
+  boolean `true` or `false`, without quotes, not `"on"` or `"off"`. It
+  defaults to `false`. A non-empty string, including `"false"`, would enable
+  TLS with the current parser.
+
+Use the port configured for TLS on your broker (commonly `8883`).
+Credentials are stored in plain text in the JSON file; restrict access to
+that file and do not commit real credentials to version control.
+Click `Reload` after saving to reconnect with the new settings.
+
+### Topic logging and application options
 
 A topic can be written either as a plain string or as an object with an
 `auto_log` field set to `"on"` or `"off"` (default `"off"`). A topic with
 `"auto_log": "on"` starts logging automatically at startup and after a
-`Reload`, exactly as if its `Log` button had been clicked. Because only one
-topic can be logged at a time, the first topic marked `"on"` is used.
+`Reload`, exactly as if its `Log` button had been clicked. Each topic's `Log`
+button works independently, and every enabled topic is written to its own
+timestamped log file. In log filenames, `/` becomes `_`, `+` becomes `_plus_`,
+and `#` becomes `_hash_`.
+Topics with `"auto_log": "on"` are all enabled.
 
 `restart` is read by `watchdog.ps1` only (see below). Set it to `"on"` to have
 the application started again after a reboot, `"off"` (or omit it) to disable
@@ -215,3 +250,20 @@ The tool will:
 3. Subscribe to all configured topics
 4. Start sending pings to monitor/ping
 5. Refresh the UI every 500 ms
+
+---
+
+## TODO
+
+The JSON configuration already supports username/password authentication and
+TLS. Extend the application with:
+
+- [ ] An interactive username/password login dialog.
+- [ ] Handling of authentication refusals when credentials are missing or
+  incorrect, with an option to retry or cancel.
+- [ ] Clear feedback for TLS connection and certificate errors.
+- [ ] Handling of per-user topic permission refusals (ACLs configured on
+  the broker).
+- [ ] Optional credential storage in Windows Credential Manager, with an
+  option to forget saved credentials. Without saving, keep credentials only
+  in memory for the current session.

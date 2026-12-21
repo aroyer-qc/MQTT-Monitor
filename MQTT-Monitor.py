@@ -15,7 +15,6 @@ from paho.mqtt.client import CallbackAPIVersion
 # Everything is resolved next to the executable (or the script when not frozen).
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 CONFIG_FILE = os.path.join(APP_DIR, "mqtt_monitor.json")
-LOG_FILE = os.path.join(APP_DIR, "mqtt_monitor.log")
 DIAG_FILE = os.path.join(APP_DIR, "mqtt_monitor_diag.log")
 DEFAULT_LOG_MAX_SIZE = 500 * 1024
 WINDOW_TITLE = "MQTT Monitor"
@@ -34,13 +33,12 @@ def load_config():
         raise ValueError("broker is empty")
     port = int(config["port"])
     topics = []
-    auto_log_topic = None
+    auto_log_topics = []
     for entry in config["topics"]:
         if isinstance(entry, dict):
             topic = entry["topic"]
-            # Only one topic can be logged at a time, so the first "on" wins.
-            if auto_log_topic is None and str(entry.get("auto_log", "off")).strip().lower() == "on":
-                auto_log_topic = topic
+            if str(entry.get("auto_log", "off")).strip().lower() == "on":
+                auto_log_topics.append(topic)
         else:
             topic = entry
         topics.append(topic)
@@ -55,7 +53,7 @@ def load_config():
     restart_enabled = str(config.get("restart", "off")).strip().lower() == "on"
     show_warning = str(config.get("show_warning", "on")).strip().lower() == "on"
     return (broker, port, topics, log_max_size, username, password, use_tls,
-            auto_log_topic, restart_enabled, show_warning)
+            auto_log_topics, restart_enabled, show_warning)
 
 
 def abort(message):
@@ -101,7 +99,7 @@ if not os.path.isfile(CONFIG_FILE):
 
 try:
     (BROKER, PORT, TOPICS, LOG_MAX_SIZE,
-     USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC, RESTART_ENABLED,
+         USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPICS, RESTART_ENABLED,
      SHOW_WARNING) = load_config()
 except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
     abort(f"Invalid configuration file:\n{CONFIG_FILE}\n\n{error}")
@@ -326,7 +324,6 @@ log_enabled = {}
 log_button_text = {}
 log_buttons = {}
 log_full = {}
-active_log_topic = None
 
 # --- header ---
 for column, title in enumerate(("Log", "Timestamp", "Topic", "Count", "Last Msg",
@@ -337,9 +334,6 @@ for column, title in enumerate(("Log", "Timestamp", "Topic", "Count", "Last Msg"
 
 # --- Static lines ---
 def build_topic_rows():
-    global active_log_topic
-
-    active_log_topic = None
     for widgets in (labels_timestamp, labels_count, labels_age, labels_full,
                     labels_message, labels_topic, log_buttons):
         for widget in widgets.values():
@@ -462,34 +456,34 @@ def update_ui():
     root.after(500, update_ui)
 
 # --- MQTT ---
-def archive_log_file():
-    if not os.path.exists(LOG_FILE):
+def topic_log_file(topic):
+    allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+    safe_topic = topic.replace("/", "_").replace("+", "_plus_").replace("#", "_hash_")
+    safe_topic = "".join(character if character in allowed else "_" for character in safe_topic)
+    safe_topic = safe_topic.strip("._")[:48] or "topic"
+    return os.path.join(APP_DIR, f"mqtt_monitor_{safe_topic}.log")
+
+
+def archive_log_file(topic):
+    log_file = topic_log_file(topic)
+    if not os.path.exists(log_file):
         return
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    archived_file = os.path.join(APP_DIR, f"mqtt_monitor_{timestamp}.log")
+    filename, extension = os.path.splitext(log_file)
+    archived_file = f"{filename}_{timestamp}{extension}"
     suffix = 1
     while os.path.exists(archived_file):
-        archived_file = os.path.join(APP_DIR, f"mqtt_monitor_{timestamp}_{suffix}.log")
+        archived_file = f"{filename}_{timestamp}_{suffix}{extension}"
         suffix += 1
-    os.replace(LOG_FILE, archived_file)
+    os.replace(log_file, archived_file)
 
 def select_log_topic(topic):
-    global active_log_topic
-
     if not log_enabled[topic].get():
-        if active_log_topic == topic:
-            active_log_topic = None
-            log_button_text[topic].set("OFF")
-            archive_log_file()
+        log_button_text[topic].set("OFF")
+        archive_log_file(topic)
         return
 
-    if active_log_topic is not None and active_log_topic != topic:
-        log_enabled[active_log_topic].set(False)
-        log_button_text[active_log_topic].set("OFF")
-        archive_log_file()
-
-    active_log_topic = topic
     log_full[topic] = False
     log_buttons[topic].config(
         bg=BUTTON,
@@ -500,19 +494,17 @@ def select_log_topic(topic):
     )
     log_button_text[topic].set("ON")
     try:
-        with open(LOG_FILE, "w", encoding="utf-8") as log_file:
+        with open(topic_log_file(topic), "w", encoding="utf-8") as log_file:
             log_file.write(f"Topic: {topic}\n\n")
     except OSError as error:
         print(f"Unable to create log file: {error}")
 
 def apply_auto_log():
-    # A topic flagged "auto_log": "on" in the JSON starts logging without clicking its button.
-    if AUTO_LOG_TOPIC is None or AUTO_LOG_TOPIC not in log_enabled:
-        return
-    if active_log_topic == AUTO_LOG_TOPIC:
-        return
-    log_enabled[AUTO_LOG_TOPIC].set(True)
-    select_log_topic(AUTO_LOG_TOPIC)
+    # Topics flagged "auto_log": "on" start logging without clicking their buttons.
+    for topic in AUTO_LOG_TOPICS:
+        if topic in log_enabled and not log_enabled[topic].get():
+            log_enabled[topic].set(True)
+            select_log_topic(topic)
 
 apply_auto_log()
 
@@ -535,14 +527,15 @@ def on_connect(client, userdata, flags, rc, properties=None):
         root.after(1000, send_ping)
 
 def write_log(topic, timestamp, message):
-    if active_log_topic != topic or log_full[topic]:
+    if not log_enabled[topic].get() or log_full[topic]:
         return
 
     try:
         clean_message = message.replace("\r", " ").replace("\n", " ")
         log_line = f"{timestamp} {clean_message}\n"
         log_line_size = len(log_line.encode("utf-8"))
-        current_size = os.path.getsize(LOG_FILE) if os.path.exists(LOG_FILE) else 0
+        log_file_path = topic_log_file(topic)
+        current_size = os.path.getsize(log_file_path) if os.path.exists(log_file_path) else 0
 
         if current_size + log_line_size > LOG_MAX_SIZE:
             log_full[topic] = True
@@ -555,7 +548,7 @@ def write_log(topic, timestamp, message):
             )
             return
 
-        with open(LOG_FILE, "a", encoding="utf-8") as log_file:
+        with open(log_file_path, "a", encoding="utf-8") as log_file:
             log_file.write(log_line)
 
         if current_size + log_line_size >= LOG_MAX_SIZE:
@@ -657,13 +650,13 @@ def edit_config():
 
 
 def reload_config():
-    global BROKER, PORT, TOPICS, LOG_MAX_SIZE, USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC
+    global BROKER, PORT, TOPICS, LOG_MAX_SIZE, USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPICS
     global client, mqtt_connected, connection_status, connect_attempt_time, SHOW_WARNING
     global ping_sent, ping_received, RESTART_ENABLED
 
     try:
         (BROKER, PORT, new_topics, LOG_MAX_SIZE,
-         USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPIC, RESTART_ENABLED,
+         USERNAME, PASSWORD, USE_TLS, AUTO_LOG_TOPICS, RESTART_ENABLED,
          SHOW_WARNING) = load_config()
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
         connection_status = f"Invalid configuration file: {error}"
